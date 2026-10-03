@@ -142,3 +142,44 @@ https://github.com/itsPLK/ps5-pkg-manager/commit/078cdabf0650dd8ff69e5aab16cc391
 
 在证据补齐前，不把 AI 辅助写作、反馈篇幅或某条推断当作技术根因，也不据此继续修改
 AppInst/kstuff 兼容代码。当前实验改动保持在测试分支，高固件验证完成后再评估合并。
+
+## 2026-10-04：与 PKG Manager 源码及实际 ELF 对比
+
+对比对象：本地 PKG Manager 的 `Makefile`、`src/main.c`、`src/install_process.c`、
+`src/install_helper_blob.S`，以及 issue #11 的成功测试包
+`pkg-manager_v1.2.4-dev-a3c7554.elf`。当前仓库源码不能视为该历史测试包的精确源码。
+
+### 一致项及不能直接成立的推测
+
+- 两边均用 `.rodata.install_helper` + `.incbin` 嵌入 helper。
+- 两边均通过 PS5 本机 9021 直接发送 helper ELF，并通过 IPC 连接回主服务。
+- 两边都仅在安装请求阶段启动 helper，主 ELF 载入不需要先连接 9021。
+- 成功测试包大小为 1,988,408 字节，比 singleDPI debug ELF 的 1,050,816 字节更大。
+  因此没有证据支持“所有这类加载器都有 1 MB 限制”。不同加载器/加载路径仍需对照。
+- 0.2.2 与 0.2.3 都是 FreeBSD ABI、x86-64、DYN 类型、4 个程序头、0x4000 段对齐。
+  两版主 ELF 的 NEEDED 动态库列表相同；不是明显新增一个系统动态库所致。
+- PKG Manager 成功测试包的入口为 0xfdb70，两版 singleDPI 的入口分别为 0 和 0x40。
+  入口不同本身不代表损坏，没有证据要求入口固定为 0。
+
+### 值得继续检查的差异
+
+- PKG Manager 以 C 为主并启用 `-Os`、function/data sections、`--gc-sections`；
+  singleDPI 使用 C++、`-O2` 及异常/运行时支持。不能把这些编译差异直接判定为根因。
+- singleDPI 的 INIT_ARRAYSZ 从 0 变为 16 字节：新增全局 C++ 对象引入了 main 之前的
+  初始化步骤。若仍没有最小 main 标记，需要进一步检查 CRT、构造函数及符号解析。
+- 与 0.2.2 相比，新增未定义符号包括 `__cxa_atexit`、`__stdoutp`、`flock`、`fcntl`、
+  `fstat`、`poll`、部分 pthread、进程和 socket 函数。动态库列表相同不等于导入符号相同。
+  这些符号是否在用户加载环境中成功解析尚未验证。
+- 新版原先先调用通用 diagnostic_log，随后才安装 panic handler、初始化启动日志。
+  通用 logger 含时间格式化、跨进程 flock 与 fsync。这里有诊断盲区，但没有实机证据
+  确认某个调用在 13.60 上失败或阻塞。
+
+### 本轮调整与验证边界
+
+参考 PKG Manager，在 main 最前面直接 write stdout 标记 `[singleDPI] entered main`，
+并提前安装 panic handler、初始化启动日志、写入
+`entered_main before_common_diagnostics`，再调用通用 logger。
+
+这是启动定位改进，不是已确认的加载兼容修复，也未替换原生安装 API。
+若只有最小标记而无后续记录，可缩小到 main 内的早期启动；若标记和文件记录均不存在，
+仍需加载器输出、实际 ELF 哈希及相同路径的旧版对照，不能单凭无日志判定 loader 根因。

@@ -107,3 +107,10 @@ reboot and reload prerequisites before each trial. Review logs before sharing.
 The first command produces the ordinary ELF; the second produces a separate
 -debug-log.elf. Both clean first. For manual make builds, run make clean when
 changing DEBUG=0/1 to avoid reusing a helper built with the other setting.
+
+## Early entry marker
+
+The startup log records entered_main before_common_diagnostics before the common
+logger runs. A direct stdout marker [singleDPI] entered main is emitted first
+for loader capture. Panic handlers are installed before common diagnostics.
+These locate startup failures; they do not prove firmware compatibility.

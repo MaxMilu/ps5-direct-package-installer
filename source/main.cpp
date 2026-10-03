@@ -1374,10 +1374,21 @@ void handle_dpi_v2_client(int client) {
 } // namespace
 
 int main() {
+    // Like PKG Manager, leave a loader-visible marker before formatting,
+    // service initialization or file locking. Does not depend on debug mode.
+    static const char entered_main[] = "[singleDPI] entered main\n";
+    (void)write(STDOUT_FILENO, entered_main, sizeof(entered_main) - 1);
     signal(SIGPIPE, SIG_IGN);
 
     // Create the log directory before any code which may depend on it.
     mkdir("/data/singleDPI", 0755);
+    install_debug_panic_handlers();
+    debug_log_initialize();
+#ifdef SINGLEDPI_DEBUG_LOG
+    // Write directly before diagnostic_log can take its cross-process lock.
+    static const char early_stage[] = "entered_main before_common_diagnostics\n";
+    debug_log_raw(early_stage, sizeof(early_stage) - 1);
+#endif
     diagnostic_log("event=process_start version=%s build_id=%s build_time=%s pid=%d ppid=%d debug_log_enabled=%d filesystem=PS5",
         kVersion, SINGLEDPI_BUILD_ID, __DATE__ " " __TIME__, getpid(), getppid(),
 #ifdef SINGLEDPI_DEBUG_LOG
@@ -1386,8 +1397,6 @@ int main() {
         0
 #endif
     );
-    install_debug_panic_handlers();
-    debug_log_initialize();
     debug_log("BEGIN singleDPI debug build");
 
     syscall(SYS_thr_set_name, -1, kProcessName);
