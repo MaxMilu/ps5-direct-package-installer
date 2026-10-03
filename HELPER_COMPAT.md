@@ -33,7 +33,10 @@ previous task is still active. The installed Content ID is queried with the
 existing `status` operation (or HTTP `/status?content_id=...`).
 
 `ping` reports the automatic `install_backend`, `helper_experimental`,
-`helper_loader_port`, and `helper_busy`. Ready still describes the daemon's
+`helper_loader_port`, and `helper_busy`. `ping` also includes the PID to identify the serving instance. An unready
+startup logs its reason and exits; it does not retain an API listener. Loading
+another instance cannot share API ports with an existing listener.
+Ready still describes the daemon's
 capability/AuthID/AppInst checks; it does not verify the helper loader or a full
 installation. An explicit request override can differ from the ping default.
 

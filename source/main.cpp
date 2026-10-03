@@ -598,6 +598,7 @@ std::string capabilities_response(const RuntimeState& runtime) {
         "\",\"version\":\"" + kVersion + "\"," +
         "\"firmware_version\":\"" + escape_json(firmware_version_string().c_str()) + "\"," +
         "\"build_id\":\"" + SINGLEDPI_BUILD_ID + "\"," +
+        "\"pid\":" + std::to_string(getpid()) + "," +
 #ifdef SINGLEDPI_DEBUG_LOG
         "\"debug_log_enabled\":true," +
 #else
@@ -1305,7 +1306,8 @@ int create_server(int port = kPort) {
 
     int enabled = 1;
     setsockopt(server, SOL_SOCKET, SO_REUSEADDR, &enabled, sizeof(enabled));
-    setsockopt(server, SOL_SOCKET, SO_REUSEPORT, &enabled, sizeof(enabled));
+    // API requests must have a single owner. SO_REUSEPORT distributes them
+    // between old/new payload processes, possibly with different readiness.
 
     sockaddr_in address{};
     address.sin_family = AF_INET;
@@ -1409,7 +1411,8 @@ int main() {
     debug_log("after_language");
     initialize_runtime(g_runtime);
 
-    // Keep the diagnostic API available even when package installation is not ready.
+    // A failed startup must not remain as a stale listener after prerequisites
+    // are loaded and the payload is launched again. File diagnostics survive.
     if (!is_ready(g_runtime)) {
         if (g_notification_language == NotificationLanguage::ChineseSimplified) {
             notify("singleDPI %s - 尚未就绪\n原因：%s\n载荷进程将退出",
@@ -1418,9 +1421,12 @@ int main() {
             notify("singleDPI %s - 尚未就緒\n原因：%s\n載荷行程將退出",
                 kVersion, localized_runtime_message(g_runtime, g_notification_language));
         } else {
-            notify("singleDPI %s - Not ready\n%s\nDiagnostic API remains available",
+            notify("singleDPI %s - Not ready\n%s\nPayload process will exit",
                 kVersion, runtime_message(g_runtime));
         }
+        diagnostic_log("event=startup_aborted reason=runtime_not_ready message=%s", runtime_message(g_runtime));
+        cache_icon_server_stop();
+        return 1;
     }
 
     set_startup_stage(StartupStage::BeforePort9090);
@@ -1428,6 +1434,7 @@ int main() {
     const int server = create_server();
     set_startup_stage(StartupStage::AfterPort9090);
     if (server < 0) {
+        diagnostic_log("event=startup_aborted reason=api_port_unavailable port=%d", kPort);
         if (g_notification_language == NotificationLanguage::ChineseSimplified) {
             notify("singleDPI - 启动失败\n无法监听 TCP 端口 %d", kPort);
         } else if (g_notification_language == NotificationLanguage::ChineseTraditional) {

@@ -35,6 +35,17 @@ static std::string submit(const std::string& json, RuntimeState& runtime) {
     return install_package(object, runtime);
 }
 int main() {
+    // A second process must not distribute requests with the first listener.
+    const int first = create_server(0);
+    assert(first >= 0);
+    sockaddr_in endpoint{}; socklen_t length = sizeof(endpoint);
+    assert(getsockname(first, reinterpret_cast<sockaddr*>(&endpoint), &length) == 0);
+    const int port = ntohs(endpoint.sin_port);
+    assert(create_server(port) < 0);
+    close(first);
+    const int replacement = create_server(port);
+    assert(replacement >= 0);
+    close(replacement);
     RuntimeState runtime;
     runtime.kstuff_available = runtime.authid_available = runtime.appinst_available = true;
     const auto json = R"({"url":"http://nas/pkg","ex_uri":"extended"})";
@@ -64,5 +75,5 @@ int main() {
     assert(handle_dpi_v2_http_request("GET /diagnostics HTTP/1.1\r\n\r\n", runtime).find("application/json") != std::string::npos);
     assert(handle_dpi_v2_http_request("GET /logs?log=../../passwd HTTP/1.1\r\n\r\n", runtime).find("unknown log name") != std::string::npos);
     assert(handle_dpi_v2_http_request("GET /logs?max_bytes=999999 HTTP/1.1\r\n\r\n", runtime).find("max_bytes must be") != std::string::npos);
-    puts("PASS: low-firmware direct, high-firmware helper, explicit override, v2 JSON/form forwarding, loader error without fallback");
+    puts("PASS: exclusive listeners, low-firmware direct, high-firmware helper, explicit override, v2 JSON/form forwarding, loader error without fallback");
 }

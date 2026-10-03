@@ -29,6 +29,8 @@ if (-not $VersionLine -or $VersionLine -notmatch 'kVersion\s*=\s*"([^"]+)"') {
     throw "Could not find kVersion in source/main.cpp"
 }
 $Version = $Matches[1]
+$BuildIdentity = (git -C $Project rev-parse --short HEAD).Trim()
+if (git -C $Project status --porcelain --untracked-files=no) { $BuildIdentity += '-dirty' }
 
 $Branch = (git -C $Project branch --show-current).Trim()
 if (-not $Branch) {
@@ -49,6 +51,7 @@ result_archive="$2"
 sdk="$3"
 version="$4"
 debug="$5"
+build_identity="$6"
 
 work_dir="$(mktemp -d "$HOME/singledpi-build-XXXXXX")"
 source_dir="$work_dir/source"
@@ -74,7 +77,7 @@ export PATH="$sdk/bin:$PATH"
 echo "SDK: $PS5_PAYLOAD_SDK"
 echo "Building singleDPI with $(nproc) jobs..."
 make clean
-make -j"$(nproc)" PS5_PAYLOAD_SDK="$PS5_PAYLOAD_SDK" DEBUG="$debug"
+make -j"$(nproc)" PS5_PAYLOAD_SDK="$PS5_PAYLOAD_SDK" DEBUG="$debug" BUILD_ID="$build_identity"
 
 test -f bin/singleDPI.elf || {
     echo "ERROR: bin/singleDPI.elf was not produced" >&2
@@ -107,7 +110,7 @@ try {
     if ($LASTEXITCODE -ne 0) { throw "Source archive failed, exit code: $LASTEXITCODE" }
 
     $DebugFlag = if ($DebugLog) { '1' } else { '0' }
-    & wsl.exe -d $Distro -- bash $TempScriptWsl $SourceArchiveWsl $ResultArchiveWsl $Sdk $Version $DebugFlag
+    & wsl.exe -d $Distro -- bash $TempScriptWsl $SourceArchiveWsl $ResultArchiveWsl $Sdk $Version $DebugFlag $BuildIdentity
     if ($LASTEXITCODE -ne 0) { throw "WSL build failed, exit code: $LASTEXITCODE" }
 
     $OutputDir = New-Item -ItemType Directory -Force $OutputDir

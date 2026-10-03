@@ -86,6 +86,12 @@ relocation), or `/data/singleDPI` could not be created/written. Absence alone
 cannot distinguish these cases. If HTTP responds, first check `/diagnostics`;
 otherwise obtain the payload loader result and system/kernel logs.
 
+If capability/AuthID/AppInst startup checks fail, the payload now logs
+`startup_aborted` and exits, rather than keeping an unready diagnostic listener.
+Its file logs remain available through the PS5 filesystem. Load prerequisites
+before retrying. API listeners are exclusive; repeated loading cannot share
+9090/12800 between processes. `ping` includes the PID and build identity.
+
 For a report, include diagnostics JSON, install log, relevant startup/panic
 log, exact ELF SHA-256, firmware, kstuff-lite version, complete API response
 and whether the same PKG works with the PC Sender. For direct/helper comparison,
