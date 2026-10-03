@@ -1,3 +1,4 @@
+param([switch]$DebugLog)
 $ErrorActionPreference = "Stop"
 
 $Distro = "Ubuntu-26.04"
@@ -47,6 +48,7 @@ source_archive="$1"
 result_archive="$2"
 sdk="$3"
 version="$4"
+debug="$5"
 
 work_dir="$(mktemp -d "$HOME/singledpi-build-XXXXXX")"
 source_dir="$work_dir/source"
@@ -72,7 +74,7 @@ export PATH="$sdk/bin:$PATH"
 echo "SDK: $PS5_PAYLOAD_SDK"
 echo "Building singleDPI with $(nproc) jobs..."
 make clean
-make -j"$(nproc)" PS5_PAYLOAD_SDK="$PS5_PAYLOAD_SDK"
+make -j"$(nproc)" PS5_PAYLOAD_SDK="$PS5_PAYLOAD_SDK" DEBUG="$debug"
 
 test -f bin/singleDPI.elf || {
     echo "ERROR: bin/singleDPI.elf was not produced" >&2
@@ -80,6 +82,7 @@ test -f bin/singleDPI.elf || {
 }
 
 output_name="singleDPI_v${version}.elf"
+if [ "$debug" = 1 ]; then output_name="singleDPI_v${version}-debug-log.elf"; fi
 cp bin/singleDPI.elf "$artifact_dir/$output_name"
 tar -cf "$work_dir/result.tar" -C "$artifact_dir" .
 cp "$work_dir/result.tar" "$result_archive"
@@ -103,7 +106,8 @@ try {
         --exclude="./.idea" --exclude="./bin/*.elf" -cf $SourceArchive -C $Project .
     if ($LASTEXITCODE -ne 0) { throw "Source archive failed, exit code: $LASTEXITCODE" }
 
-    & wsl.exe -d $Distro -- bash $TempScriptWsl $SourceArchiveWsl $ResultArchiveWsl $Sdk $Version
+    $DebugFlag = if ($DebugLog) { '1' } else { '0' }
+    & wsl.exe -d $Distro -- bash $TempScriptWsl $SourceArchiveWsl $ResultArchiveWsl $Sdk $Version $DebugFlag
     if ($LASTEXITCODE -ne 0) { throw "WSL build failed, exit code: $LASTEXITCODE" }
 
     $OutputDir = New-Item -ItemType Directory -Force $OutputDir

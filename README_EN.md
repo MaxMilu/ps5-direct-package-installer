@@ -2,6 +2,14 @@
 
 [中文](README.md) | **English**
 
+The working build is **0.2.3-experimental**. Following PKG Manager's
+fresh-process workaround, firmware 9.60+ defaults to a helper; lower and unknown
+firmware retain direct installation. This is an experimental rollout policy,
+not a proven compatibility boundary or a confirmed fix for firmware 13.60.
+The helper requires elfldr on the PS5 at port 9021. Requests can select
+`install_backend=direct/helper` for comparison. See [HELPER_COMPAT.md](HELPER_COMPAT.md)
+for dependencies, errors, validation and limitations.
+
 A lightweight, standalone, single-purpose PS5 Direct Package Installer payload. It accepts DPI v1
 JSON remote PKG installation requests over TCP port 9090 and also listens on port 12800 for DPI v2
 URL and status requests. It does not load etaHEN or include kstuff.

@@ -2,6 +2,12 @@
 
 **中文** | [English](README_EN.md)
 
+当前工作版本为 **0.2.3-experimental**：参考 PKG Manager 的独立进程方案，
+9.60 及以上默认使用安装 helper，低于 9.60 与未知固件保留原安装路径。
+此分界是实验发布策略，不是已确认的兼容性边界，也尚未证明修复 13.60 的安装错误。
+helper 需要 PS5 上的 elfldr 9021；可用 `install_backend=direct/helper` 做对照测试。
+完整依赖、错误码、测试步骤和限制见 [HELPER_COMPAT.md](HELPER_COMPAT.md)。
+
 ## ✨ 功能概览
 
 一个独立、轻量、单一用途的 PS5 Direct Package Installer payload。它通过 TCP 9090

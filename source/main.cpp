@@ -20,6 +20,8 @@
  */
 
 #include "appinst.hpp"
+#include "install_helper.hpp"
+#include "diagnostics.hpp"
 #include "tiny-json.hpp"
 
 #include <arpa/inet.h>
@@ -53,7 +55,7 @@ constexpr int kDpiV2Port = 12800;
 constexpr std::size_t kRequestSize = 16 * 1024;
 constexpr std::size_t kDpiV2RequestSize = 64 * 1024;
 constexpr std::size_t kJsonTokens = 128;
-constexpr const char* kVersion = "0.2.2";
+constexpr const char* kVersion = "0.2.3-experimental";
 constexpr const char* kServiceName = "singleDPI";
 constexpr const char* kProcessName = "singleDPI.elf";
 constexpr std::int32_t kSystemServiceParamLanguage = 1;
@@ -63,7 +65,7 @@ constexpr int kDebugAuthIdProbeProtection = PROT_READ | PROT_WRITE | PROT_EXEC;
 constexpr unsigned long kDebugAuthId = 0x4800000000000006UL;
 #ifdef SINGLEDPI_DEBUG_LOG
 constexpr const char* kDebugLogPath = "/data/singleDPI/singleDPI-debug.log";
-constexpr char kDebugLogHeader[] = "singleDPI version: 0.2.2\n";
+constexpr char kDebugLogHeader[] = "singleDPI version: 0.2.3-experimental\n";
 #endif
 
 // This logger deliberately avoids std::string, malloc, networking, and AppInst.
@@ -149,8 +151,16 @@ std::size_t append_signed(char* output, std::size_t offset, std::size_t capacity
 }
 
 void debug_log_raw(const char* text, std::size_t size) {
-    const int fd = open(kDebugLogPath, O_WRONLY | O_CREAT | O_APPEND, 0644);
+    int fd = open(kDebugLogPath, O_WRONLY | O_CREAT | O_APPEND, 0644);
     if (fd < 0) return;
+    struct stat info{};
+    if (fstat(fd, &info) == 0 && info.st_size + static_cast<off_t>(size + 32) > 1024 * 1024) {
+        close(fd);
+        if (rename(kDebugLogPath, "/data/singleDPI/singleDPI-debug.log.previous") != 0) return;
+        fd = open(kDebugLogPath, O_WRONLY | O_CREAT | O_TRUNC, 0644);
+        if (fd < 0) return;
+        write(fd, kDebugLogHeader, sizeof(kDebugLogHeader) - 1);
+    }
     char timestamped_line[768]{};
     timespec now{};
     tm local_time{};
@@ -178,20 +188,33 @@ void debug_log_raw(const char* text, std::size_t size) {
         if (result <= 0) break;
         written += static_cast<std::size_t>(result);
     }
-    fsync(fd);
+    static long long last_sync = 0;
+    const auto mono = diagnostic_now_ms();
+    if (mono - last_sync >= 5000) { fsync(fd); last_sync = mono; }
     close(fd);
 }
 
 void debug_log_initialize() {
-    const int fd = open(kDebugLogPath, O_RDWR | O_CREAT, 0644);
-    if (fd < 0) return;
+    int fd = open(kDebugLogPath, O_RDWR | O_CREAT, 0644);
+    if (fd < 0) { diagnostic_log("event=startup_log_open_failed errno=%d", errno); return; }
 
     char existing_header[sizeof(kDebugLogHeader)]{};
     const ssize_t read_size = pread(fd, existing_header, sizeof(existing_header) - 1, 0);
     const bool same_version = read_size == static_cast<ssize_t>(sizeof(kDebugLogHeader) - 1) &&
         std::memcmp(existing_header, kDebugLogHeader, sizeof(kDebugLogHeader) - 1) == 0;
+    struct stat file_info{};
+    const bool rotate = fstat(fd, &file_info) == 0 && file_info.st_size > 0 &&
+        (!same_version || file_info.st_size >= 1024 * 1024);
+    if (rotate) {
+        close(fd);
+        if (rename(kDebugLogPath, "/data/singleDPI/singleDPI-debug.log.previous") != 0) {
+            diagnostic_log("event=startup_log_rotate_failed errno=%d", errno); return;
+        }
+        fd = open(kDebugLogPath, O_RDWR | O_CREAT | O_TRUNC, 0644);
+        if (fd < 0) { diagnostic_log("event=startup_log_open_failed errno=%d", errno); return; }
+    }
 
-    if (!same_version) {
+    if (!same_version || rotate) {
         if (ftruncate(fd, 0) == 0) {
             lseek(fd, 0, SEEK_SET);
             write(fd, kDebugLogHeader, sizeof(kDebugLogHeader) - 1);
@@ -206,6 +229,7 @@ void debug_log_initialize() {
 }
 
 void debug_log(const char* event) {
+    diagnostic_log("event=startup stage=%s", event);
     char line[256]{};
     std::size_t length = append_text(line, 0, sizeof(line), event);
     length = append_text(line, length, sizeof(line), " stage=");
@@ -215,10 +239,14 @@ void debug_log(const char* event) {
 }
 
 void debug_log_result(const char* event, long result, int error_number = 0) {
+    diagnostic_log("event=%s result=%ld hex=0x%08X name=%s errno=%d", event, result,
+        static_cast<unsigned>(result), diagnostic_error_name(static_cast<int>(result)), error_number);
     char line[256]{};
     std::size_t length = append_text(line, 0, sizeof(line), event);
     length = append_text(line, length, sizeof(line), " result=");
     length = append_signed(line, length, sizeof(line), result);
+    length = append_text(line, length, sizeof(line), " hex=0x");
+    length = append_unsigned(line, length, sizeof(line), static_cast<std::uint32_t>(result), 16);
     length = append_text(line, length, sizeof(line), " errno=");
     length = append_signed(line, length, sizeof(line), error_number);
     length = append_text(line, length, sizeof(line), " stage=");
@@ -262,8 +290,11 @@ void install_debug_panic_handlers() {
 #else
 
 void set_startup_stage(StartupStage) {}
-void debug_log(const char*) {}
-void debug_log_result(const char*, long, int = 0) {}
+void debug_log(const char* event) { diagnostic_log("event=startup stage=%s", event); }
+void debug_log_result(const char* event, long result, int error_number = 0) {
+    diagnostic_log("event=%s result=%ld hex=0x%08X name=%s errno=%d", event, result,
+        static_cast<unsigned>(result), diagnostic_error_name(static_cast<int>(result)), error_number);
+}
 void debug_log_initialize() {}
 void install_debug_panic_handlers() {}
 
@@ -318,6 +349,7 @@ struct RuntimeState {
 };
 
 RuntimeState g_runtime;
+std::string g_request_peer = "local_api";
 NotificationLanguage g_notification_language = NotificationLanguage::English;
 
 void notify(const char* format, ...) {
@@ -409,6 +441,13 @@ std::string firmware_version_string() {
     return out;
 }
 
+bool default_helper_backend() {
+    // A rollout policy based on reports on 9.60+, not a claimed SDK boundary.
+    // Unknown firmware and the verified 5.50 path stay on direct installation.
+    const auto fw = kernel_get_fw_version();
+    return helper_default_for_firmware(fw);
+}
+
 bool probe_required_rwx_capability() {
     long page_size = sysconf(_SC_PAGESIZE);
     if (page_size <= 0) {
@@ -469,10 +508,17 @@ void initialize_runtime(RuntimeState& runtime) {
     }
     if (runtime.authid_available) {
         set_startup_stage(StartupStage::BeforeAppInst);
-        runtime.appinst_available = sceAppInstUtilInitialize() == 0;
+        const int result = sceAppInstUtilInitialize();
+        runtime.appinst_available = result == 0;
+        diagnostic_log("event=appinst_initialize result=%d hex=0x%08X name=%s", result,
+            static_cast<unsigned>(result), diagnostic_error_name(result));
         set_startup_stage(StartupStage::AfterAppInst);
         debug_log_result("appinst_initialize", runtime.appinst_available ? 0 : -1);
     }
+    diagnostic_log("event=runtime_ready firmware=%s backend=%s kstuff_probe=%d authid_ok=%d original_authid=0x%016lx current_authid=0x%016lx appinst_ok=%d",
+        firmware_version_string().c_str(), default_helper_backend() ? "helper" : "direct",
+        runtime.kstuff_available, runtime.authid_available, runtime.original_authid,
+        runtime.current_authid, runtime.appinst_available);
 }
 
 bool is_ready(const RuntimeState& runtime) {
@@ -551,6 +597,15 @@ std::string capabilities_response(const RuntimeState& runtime) {
     return std::string("{\"res\":0,\"service\":\"") + kServiceName +
         "\",\"version\":\"" + kVersion + "\"," +
         "\"firmware_version\":\"" + escape_json(firmware_version_string().c_str()) + "\"," +
+        "\"build_id\":\"" + SINGLEDPI_BUILD_ID + "\"," +
+#ifdef SINGLEDPI_DEBUG_LOG
+        "\"debug_log_enabled\":true," +
+#else
+        "\"debug_log_enabled\":false," +
+#endif
+        "\"install_backend\":\"" + (default_helper_backend() ? "helper" : "direct") + "\"," +
+        "\"helper_experimental\":true,\"helper_loader_port\":9021," +
+        "\"helper_busy\":" + (helper_is_busy() ? "true" : "false") + "," +
         "\"dpi_v1_port\":" + std::to_string(kPort) + "," +
         "\"dpi_v2_url_port\":" + std::to_string(kDpiV2Port) + "," +
         "\"dpi_v2_url_available\":" +
@@ -565,23 +620,51 @@ std::string capabilities_response(const RuntimeState& runtime) {
         "\"icon_cache_size_bytes\":" + std::to_string(ci.total_size_bytes) + "}";
 }
 
-std::string install_package(const json_t* json, RuntimeState& runtime) {
+std::string install_package(const json_t* json, RuntimeState& runtime, const char* source = "tcp_v1") {
+    static std::uint64_t sequence = 0;
+    const auto request_id = ++sequence;
+    diagnostic_log("event=install_received request_id=%llu source=%s peer=%s firmware=%s requested_backend=%s %s title_present=%d content_id_present=%d icon_present=%d scenario_present=%d ex_uri_present=%d",
+        static_cast<unsigned long long>(request_id), source, g_request_peer.c_str(), firmware_version_string().c_str(),
+        (std::strcmp(get_string(json, "install_backend", "auto"), "auto") == 0 ? "auto" :
+         std::strcmp(get_string(json, "install_backend"), "direct") == 0 ? "direct" :
+         std::strcmp(get_string(json, "install_backend"), "helper") == 0 ? "helper" : "invalid"),
+        diagnostic_url_summary(get_string(json, "url")).c_str(),
+        get_string(json, "content_name")[0] || get_string(json, "title")[0],
+        get_string(json, "content_id")[0] != 0, get_string(json, "icon_url")[0] != 0,
+        get_string(json, "playgo_scenario_id")[0] != 0, get_string(json, "ex_uri")[0] != 0);
     if (!runtime.kstuff_available) {
+        diagnostic_log("event=install_rejected request_id=%llu reason=kstuff_probe_failed", static_cast<unsigned long long>(request_id));
         return error_response(ApiError::KstuffUnavailable,
             "kstuff capability not detected; load compatible kstuff first");
     }
     if (!runtime.authid_available) {
+        diagnostic_log("event=install_rejected request_id=%llu reason=authid_unavailable", static_cast<unsigned long long>(request_id));
         return error_response(ApiError::AuthIdUnavailable,
             "failed to acquire the required AppInst debug AuthID");
     }
     if (!runtime.appinst_available) {
+        diagnostic_log("event=install_rejected request_id=%llu reason=appinst_unavailable", static_cast<unsigned long long>(request_id));
         return error_response(ApiError::AppInstUnavailable,
             "sceAppInstUtilInitialize failed; payload lacks AppInst permissions");
     }
 
     const char* url = get_string(json, "url");
     if (!url[0]) {
+        diagnostic_log("event=install_rejected request_id=%llu reason=missing_url", static_cast<unsigned long long>(request_id));
         return error_response(ApiError::MissingUrl, "url is required");
+    }
+
+    const char* backend = get_string(json, "install_backend", "auto");
+    if (std::strcmp(backend, "auto") != 0 && std::strcmp(backend, "direct") != 0 &&
+        std::strcmp(backend, "helper") != 0) {
+        diagnostic_log("event=install_rejected request_id=%llu reason=invalid_backend", static_cast<unsigned long long>(request_id));
+        return "{\"res\":-2006,\"error\":\"install_backend must be auto, direct or helper\"}";
+    }
+    const bool use_helper = std::strcmp(backend, "helper") == 0 ||
+        (std::strcmp(backend, "auto") == 0 && default_helper_backend());
+    if (helper_is_busy()) {
+        diagnostic_log("event=install_rejected request_id=%llu reason=helper_busy", static_cast<unsigned long long>(request_id));
+        return "{\"res\":-2005,\"error\":\"an installation helper is still active\"}";
     }
 
     const char* title = get_string(json, "content_name", nullptr);
@@ -613,25 +696,43 @@ std::string install_package(const json_t* json, RuntimeState& runtime) {
 
     SceAppInstallPkgInfo package_info{};
     PlayGoInfo playgo_info = make_playgo_info();
-    const int result = sceAppInstUtilInstallByPackage(
-        &metadata, &package_info, &playgo_info);
+    const auto began = diagnostic_now_ms();
+    diagnostic_log("event=install_begin request_id=%llu backend=%s", static_cast<unsigned long long>(request_id), use_helper ? "helper" : "direct");
+    errno = 0;
+    const int result = use_helper ? helper_install(metadata, package_info, request_id)
+        : sceAppInstUtilInstallByPackage(&metadata, &package_info, &playgo_info);
+    const int install_errno = errno;
+    diagnostic_log("event=install_result request_id=%llu backend=%s result=%d hex=0x%08X name=%s errno=%d elapsed_ms=%lld content_id=%.47s accepted=%d",
+        static_cast<unsigned long long>(request_id), use_helper ? "helper" : "direct", result,
+        static_cast<unsigned>(result), diagnostic_error_name(result), install_errno,
+        diagnostic_now_ms() - began, package_info.content_id, result == 0);
+    debug_log_result(use_helper ? "helper_install" : "direct_install", result);
 
     if (result != 0) {
         notify_install_failed(title, result);
 
-        char response[256];
+        const char* error = "sceAppInstUtilInstallByPackage failed";
+        if (result == kHelperUnavailable) error = "helper unavailable; check elfldr port 9021 and install-helper.log on PS5";
+        else if (result == kHelperDisconnected) error = "installation helper disconnected";
+        else if (result == kHelperTimeout) error = "installation helper timed out";
+        else if (result == kHelperBusy) error = "installation helper is busy";
+        else if (result == kHelperInvalidMetadata) error = "installation metadata exceeds helper limits";
+        char response[384];
         std::snprintf(response, sizeof(response),
-            "{\"res\":%d,\"error\":\"sceAppInstUtilInstallByPackage failed\"}", result);
+            "{\"res\":%d,\"install_backend\":\"%s\",\"error\":\"%s\"}",
+            result, use_helper ? "helper" : "direct", error);
         return response;
     }
 
     std::snprintf(runtime.last_content_id, sizeof(runtime.last_content_id), "%s",
         package_info.content_id);
+    if (!use_helper) helper_forget_status(package_info.content_id);
     notify_install_started(title, runtime.last_content_id);
 
     return std::string("{\"res\":0,\"content_id\":\"") +
         escape_json(runtime.last_content_id) + "\",\"title\":\"" +
         escape_json(title) +
+        "\",\"install_backend\":\"" + (use_helper ? "helper" : "direct") +
         "\",\"message\":\"installation task started\"}";
 }
 
@@ -642,11 +743,32 @@ std::string package_status(const json_t* json, const RuntimeState& runtime) {
     }
 
     SceAppInstallStatusInstalled status{};
-    const int result = sceAppInstUtilGetInstallStatus(content_id, &status);
+    int result = 0;
+    const bool from_helper = helper_status(content_id, status, result);
+    if (!from_helper) result = sceAppInstUtilGetInstallStatus(content_id, &status);
+    // Helper progress is already sampled by its background monitor. Direct
+    // progress is sampled when the client requests it; never add native calls.
+    if (!from_helper) {
+        struct LoggedStatus { int result; SceAppInstallStatusInstalled value; long long at; };
+        static std::map<std::string, LoggedStatus> logged;
+        const auto now = diagnostic_now_ms();
+        auto previous = logged.find(content_id);
+        if (previous == logged.end() || previous->second.result != result ||
+            std::strncmp(previous->second.value.status, status.status, sizeof(status.status)) != 0 ||
+            previous->second.value.error_info.error_code != status.error_info.error_code ||
+            previous->second.value.promote_progress / 10 != status.promote_progress / 10 ||
+            previous->second.value.local_copy_percent / 10 != status.local_copy_percent / 10 ||
+            (previous->second.value.total_size ? previous->second.value.downloaded_size * 10 / previous->second.value.total_size : 0) !=
+            (status.total_size ? status.downloaded_size * 10 / status.total_size : 0) || now - previous->second.at >= 30000) {
+            diagnostic_status("direct", content_id, result, status);
+            if (logged.size() >= 32 && previous == logged.end()) logged.erase(logged.begin());
+            logged[content_id] = {result, status, now};
+        }
+    }
     if (result != 0) {
         char response[256];
         std::snprintf(response, sizeof(response),
-            "{\"res\":%d,\"error\":\"sceAppInstUtilGetInstallStatus failed\"}", result);
+            "{\"res\":%d,\"error\":\"installation status query failed\"}", result);
         return response;
     }
 
@@ -792,10 +914,46 @@ std::string cache_clear_response() {
         ",\"bytes_freed\":" + std::to_string(freed) + "}";
 }
 
-std::string handle_request(char* request, RuntimeState& runtime) {
+std::string diagnostics_response() {
+    return std::string("{\"res\":0,\"filesystem\":\"PS5\",\"version\":\"") + kVersion +
+        "\",\"build_id\":\"" + SINGLEDPI_BUILD_ID + "\",\"build_time\":\"" + __DATE__ " " __TIME__ +
+        "\",\"pid\":" + std::to_string(getpid()) +
+#ifdef SINGLEDPI_DEBUG_LOG
+        ",\"debug_log_enabled\":true" +
+#else
+        ",\"debug_log_enabled\":false" +
+#endif
+        ",\"last_log_write_errno\":" + std::to_string(diagnostic_write_errno()) +
+        ",\"install_log_path\":\"" + kInstallLogPath + "\",\"install_log\":" + diagnostic_file_info(kInstallLogPath) +
+        ",\"startup_log_path\":\"" + kStartupLogPath + "\",\"startup_log\":" + diagnostic_file_info(kStartupLogPath) +
+        ",\"helper_panic_log\":" + diagnostic_file_info("/data/singleDPI/install-helper-panic.log") + "}";
+}
+
+std::string log_tail_response(const json_t* json) {
+    const char* name = get_string(json, "log", "install");
+    const char* path = nullptr;
+    if (std::strcmp(name, "install") == 0) path = kInstallLogPath;
+    else if (std::strcmp(name, "install_previous") == 0) path = "/data/singleDPI/install-helper.log.1";
+    else if (std::strcmp(name, "startup") == 0) path = kStartupLogPath;
+    else if (std::strcmp(name, "startup_previous") == 0) path = "/data/singleDPI/singleDPI-debug.log.previous";
+    else if (std::strcmp(name, "helper_panic") == 0) path = "/data/singleDPI/install-helper-panic.log";
+    else return "{\"res\":-2006,\"error\":\"unknown log name\"}";
+    char* end = nullptr;
+    const char* text = get_string(json, "max_bytes", "8192");
+    const auto limit = std::strtoul(text, &end, 10);
+    if (!text[0] || !end || *end || limit < 1 || limit > 8192)
+        return "{\"res\":-2006,\"error\":\"max_bytes must be 1..8192\"}";
+    std::string tail; int error;
+    const bool ok = diagnostic_tail(path, limit, tail, error);
+    return std::string("{\"res\":") + (ok ? "0" : "-2001") + ",\"filesystem\":\"PS5\",\"path\":\"" + path +
+        "\",\"errno\":" + std::to_string(error) + ",\"tail\":\"" + escape_json(tail.c_str()) + "\"}";
+}
+
+std::string handle_request(char* request, RuntimeState& runtime, const char* source = "tcp_v1") {
     json_t tokens[kJsonTokens]{};
     const json_t* json = json_create(request, tokens, kJsonTokens);
     if (!json) {
+        diagnostic_log("event=request_rejected source=%s reason=invalid_json", source);
         return error_response(ApiError::InvalidJson, "invalid JSON");
     }
 
@@ -807,6 +965,8 @@ std::string handle_request(char* request, RuntimeState& runtime) {
     if (std::strcmp(action, "ping") == 0) {
         return capabilities_response(runtime);
     }
+    if (std::strcmp(action, "diagnostics") == 0) return diagnostics_response();
+    if (std::strcmp(action, "log_tail") == 0) return log_tail_response(json);
     if (std::strcmp(action, "status") == 0) {
         return package_status(json, runtime);
     }
@@ -814,7 +974,7 @@ std::string handle_request(char* request, RuntimeState& runtime) {
         return installed_package_response(json);
     }
     if (std::strcmp(action, "install") == 0) {
-        return install_package(json, runtime);
+        return install_package(json, runtime, source);
     }
     if (std::strcmp(action, "cache_info") == 0) {
         return cache_info_response();
@@ -984,7 +1144,7 @@ std::map<std::string, std::string> parse_json_fields(std::string body) {
 
     constexpr const char* keys[] = {
         "action", "url", "content_name", "title", "content_id",
-        "playgo_scenario_id", "ex_uri", "icon_url",
+        "playgo_scenario_id", "ex_uri", "icon_url", "install_backend",
     };
     for (const char* key : keys) {
         const char* value = json_getPropertyValue(json, key);
@@ -1023,7 +1183,9 @@ std::string single_dpi_install_json_from_fields(const std::map<std::string, std:
         "\",\"content_id\":\"" + escape_json(get("content_id").c_str()) +
         "\",\"playgo_scenario_id\":\"" + escape_json(get("playgo_scenario_id").c_str()) +
         "\",\"ex_uri\":\"" + escape_json(get("ex_uri").c_str()) +
-        "\",\"icon_url\":\"" + escape_json(get("icon_url").c_str()) + "\"}";
+        "\",\"icon_url\":\"" + escape_json(get("icon_url").c_str()) +
+        "\",\"install_backend\":\"" + escape_json(
+            (get("install_backend").empty() ? std::string("auto") : get("install_backend")).c_str()) + "\"}";
 }
 
 std::string handle_dpi_v2_http_request(const std::string& request, RuntimeState& runtime) {
@@ -1038,6 +1200,15 @@ std::string handle_dpi_v2_http_request(const std::string& request, RuntimeState&
         : parse_urlencoded_form(target.substr(query_start + 1));
 
     if (request.rfind("GET ", 0) == 0) {
+        if (path == "/diagnostics") return http_response(diagnostics_response(), "200 OK", "application/json");
+        if (path == "/logs") {
+            const auto log = query.find("log");
+            const auto size = query.find("max_bytes");
+            std::string log_json = "{\"action\":\"log_tail\",\"log\":\"" +
+                escape_json(log == query.end() ? "install" : log->second.c_str()) + "\",\"max_bytes\":\"" +
+                escape_json(size == query.end() ? "8192" : size->second.c_str()) + "\"}";
+            return http_response(handle_request(log_json.data(), runtime, "http_v2"), "200 OK", "application/json");
+        }
         if (path == "/ping" || path == "/api/ping") {
             return http_response(capabilities_response(runtime), "200 OK", "application/json");
         }
@@ -1091,7 +1262,7 @@ std::string handle_dpi_v2_http_request(const std::string& request, RuntimeState&
     }
 
     std::string install_json = single_dpi_install_json_from_fields(fields);
-    const std::string appinst_response = handle_request(install_json.data(), runtime);
+    const std::string appinst_response = handle_request(install_json.data(), runtime, "http_v2");
 
     json_t response_tokens[kJsonTokens]{};
     std::string mutable_response = appinst_response;
@@ -1153,6 +1324,9 @@ int create_server(int port = kPort) {
 }
 
 void handle_json_client(int client) {
+    sockaddr_in peer{}; socklen_t peer_size = sizeof(peer); char peer_text[INET_ADDRSTRLEN]{};
+    g_request_peer = getpeername(client, reinterpret_cast<sockaddr*>(&peer), &peer_size) == 0 &&
+        inet_ntop(AF_INET, &peer.sin_addr, peer_text, sizeof(peer_text)) ? peer_text : "unknown";
     char request[kRequestSize]{};
     const ssize_t received = recv(client, request, sizeof(request) - 1, 0);
     if (received > 0) {
@@ -1163,6 +1337,9 @@ void handle_json_client(int client) {
 }
 
 void handle_dpi_v2_client(int client) {
+    sockaddr_in peer{}; socklen_t peer_size = sizeof(peer); char peer_text[INET_ADDRSTRLEN]{};
+    g_request_peer = getpeername(client, reinterpret_cast<sockaddr*>(&peer), &peer_size) == 0 &&
+        inet_ntop(AF_INET, &peer.sin_addr, peer_text, sizeof(peer_text)) ? peer_text : "unknown";
     std::string request;
     request.reserve(kDpiV2RequestSize);
     char buffer[4096];
@@ -1199,6 +1376,14 @@ int main() {
 
     // Create the log directory before any code which may depend on it.
     mkdir("/data/singleDPI", 0755);
+    diagnostic_log("event=process_start version=%s build_id=%s build_time=%s pid=%d ppid=%d debug_log_enabled=%d filesystem=PS5",
+        kVersion, SINGLEDPI_BUILD_ID, __DATE__ " " __TIME__, getpid(), getppid(),
+#ifdef SINGLEDPI_DEBUG_LOG
+        1
+#else
+        0
+#endif
+    );
     install_debug_panic_handlers();
     debug_log_initialize();
     debug_log("BEGIN singleDPI debug build");

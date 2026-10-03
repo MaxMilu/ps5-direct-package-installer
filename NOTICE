@@ -26,3 +26,12 @@ as required by the GNU GPL.
 
 The vendored tiny-json component is a separate MIT-licensed work. Its copyright
 and license notice are preserved in third_party/tiny-json/LICENSE.
+
+The experimental fresh-process AppInst installation backend follows the
+implementation and IPC/lifecycle design in PS5 PKG Manager:
+    https://github.com/itsPLK/ps5-pkg-manager
+    Commit 078cdabf0650dd8ff69e5aab16cc39144a35cc17
+    Mateusz Najdek and PS5 PKG Manager contributors, 2026
+    GNU GPL version 3. See LICENSE.
+The backend was adapted to singleDPI's C++ ABI, full metadata, firmware
+selection, AuthID preparation, and existing 9090/12800 protocols.
