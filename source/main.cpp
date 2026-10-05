@@ -751,7 +751,11 @@ std::string package_status(const json_t* json, const RuntimeState& runtime) {
     // progress is sampled when the client requests it; never add native calls.
     if (!from_helper) {
         struct LoggedStatus { int result; SceAppInstallStatusInstalled value; long long at; };
-        static std::map<std::string, LoggedStatus> logged;
+        // Status requests run serially in the daemon. Keep this bounded table
+        // for its lifetime without requiring payload CRT exit registration.
+        static std::map<std::string, LoggedStatus>* logged_table = nullptr;
+        if (!logged_table) logged_table = new std::map<std::string, LoggedStatus>;
+        auto& logged = *logged_table;
         const auto now = diagnostic_now_ms();
         auto previous = logged.find(content_id);
         if (previous == logged.end() || previous->second.result != result ||
