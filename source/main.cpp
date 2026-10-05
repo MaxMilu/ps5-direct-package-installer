@@ -349,7 +349,7 @@ struct RuntimeState {
 };
 
 RuntimeState g_runtime;
-std::string g_request_peer = "local_api";
+char g_request_peer[INET_ADDRSTRLEN] = "local_api";
 NotificationLanguage g_notification_language = NotificationLanguage::English;
 
 void notify(const char* format, ...) {
@@ -625,7 +625,7 @@ std::string install_package(const json_t* json, RuntimeState& runtime, const cha
     static std::uint64_t sequence = 0;
     const auto request_id = ++sequence;
     diagnostic_log("event=install_received request_id=%llu source=%s peer=%s firmware=%s requested_backend=%s %s title_present=%d content_id_present=%d icon_present=%d scenario_present=%d ex_uri_present=%d",
-        static_cast<unsigned long long>(request_id), source, g_request_peer.c_str(), firmware_version_string().c_str(),
+        static_cast<unsigned long long>(request_id), source, g_request_peer, firmware_version_string().c_str(),
         (std::strcmp(get_string(json, "install_backend", "auto"), "auto") == 0 ? "auto" :
          std::strcmp(get_string(json, "install_backend"), "direct") == 0 ? "direct" :
          std::strcmp(get_string(json, "install_backend"), "helper") == 0 ? "helper" : "invalid"),
@@ -1327,8 +1327,8 @@ int create_server(int port = kPort) {
 
 void handle_json_client(int client) {
     sockaddr_in peer{}; socklen_t peer_size = sizeof(peer); char peer_text[INET_ADDRSTRLEN]{};
-    g_request_peer = getpeername(client, reinterpret_cast<sockaddr*>(&peer), &peer_size) == 0 &&
-        inet_ntop(AF_INET, &peer.sin_addr, peer_text, sizeof(peer_text)) ? peer_text : "unknown";
+    std::strcpy(g_request_peer, getpeername(client, reinterpret_cast<sockaddr*>(&peer), &peer_size) == 0 &&
+        inet_ntop(AF_INET, &peer.sin_addr, peer_text, sizeof(peer_text)) ? peer_text : "unknown");
     char request[kRequestSize]{};
     const ssize_t received = recv(client, request, sizeof(request) - 1, 0);
     if (received > 0) {
@@ -1340,8 +1340,8 @@ void handle_json_client(int client) {
 
 void handle_dpi_v2_client(int client) {
     sockaddr_in peer{}; socklen_t peer_size = sizeof(peer); char peer_text[INET_ADDRSTRLEN]{};
-    g_request_peer = getpeername(client, reinterpret_cast<sockaddr*>(&peer), &peer_size) == 0 &&
-        inet_ntop(AF_INET, &peer.sin_addr, peer_text, sizeof(peer_text)) ? peer_text : "unknown";
+    std::strcpy(g_request_peer, getpeername(client, reinterpret_cast<sockaddr*>(&peer), &peer_size) == 0 &&
+        inet_ntop(AF_INET, &peer.sin_addr, peer_text, sizeof(peer_text)) ? peer_text : "unknown");
     std::string request;
     request.reserve(kDpiV2RequestSize);
     char buffer[4096];

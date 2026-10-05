@@ -26,7 +26,11 @@ struct Session { int fd = -1; int pid = -1; std::uint64_t request_id = 0; };
 struct Snapshot { SceAppInstallStatusInstalled status{}; int result = 0; };
 pthread_mutex_t mutex = PTHREAD_MUTEX_INITIALIZER;
 bool busy = false;
-std::map<std::string, Snapshot> snapshots;
+// Allocate only when the first install succeeds, under mutex. A process-lifetime
+// pointer avoids global constructors and exit-time destructor registration in
+// the payload CRT. The existing 32-entry limit still bounds retained snapshots;
+// the OS reclaims this storage when the daemon exits.
+std::map<std::string, Snapshot>* snapshots = nullptr;
 
 int exchange(Session& session, HelperRequest& request, HelperReply& reply, int timeout = 10000) {
     request.request_id = session.request_id;
@@ -196,7 +200,7 @@ void* monitor(void* context) {
             last = {reply.status, rc}; have_last = true; last_log = now;
         }
         pthread_mutex_lock(&mutex);
-        auto& snapshot = snapshots[job->content_id];
+        auto& snapshot = (*snapshots)[job->content_id];
         snapshot.result = rc;
         if (rc == 0) snapshot.status = reply.status;
         pthread_mutex_unlock(&mutex);
@@ -249,9 +253,10 @@ int helper_install(const MetaInfo& metadata, SceAppInstallPkgInfo& info, std::ui
         info.content_id[sizeof(info.content_id) - 1] = 0;
         job->content_id = info.content_id;
         pthread_mutex_lock(&mutex);
-        if (snapshots.size() >= 32) snapshots.erase(snapshots.begin());
-        snapshots[job->content_id] = Snapshot{};
-        std::strcpy(snapshots[job->content_id].status.status, "starting");
+        if (!snapshots) snapshots = new std::map<std::string, Snapshot>;
+        if (snapshots->size() >= 32) snapshots->erase(snapshots->begin());
+        (*snapshots)[job->content_id] = Snapshot{};
+        std::strcpy((*snapshots)[job->content_id].status.status, "starting");
         pthread_mutex_unlock(&mutex);
         pthread_t thread;
         if (pthread_create(&thread, nullptr, monitor, job) == 0) {
@@ -260,7 +265,7 @@ int helper_install(const MetaInfo& metadata, SceAppInstallPkgInfo& info, std::ui
         }
         rc = kHelperUnavailable;
         pthread_mutex_lock(&mutex);
-        snapshots.erase(job->content_id);
+        snapshots->erase(job->content_id);
         pthread_mutex_unlock(&mutex);
     }
     close_session(job->session);
@@ -273,8 +278,9 @@ int helper_install(const MetaInfo& metadata, SceAppInstallPkgInfo& info, std::ui
 
 bool helper_status(const char* content_id, SceAppInstallStatusInstalled& status, int& result) {
     pthread_mutex_lock(&mutex);
-    const auto it = snapshots.find(content_id);
-    const bool found = it != snapshots.end();
+    if (!snapshots) { pthread_mutex_unlock(&mutex); return false; }
+    const auto it = snapshots->find(content_id);
+    const bool found = it != snapshots->end();
     if (found) { status = it->second.status; result = it->second.result; }
     pthread_mutex_unlock(&mutex);
     return found;
@@ -282,6 +288,6 @@ bool helper_status(const char* content_id, SceAppInstallStatusInstalled& status,
 
 void helper_forget_status(const char* content_id) {
     pthread_mutex_lock(&mutex);
-    if (!busy) snapshots.erase(content_id);
+    if (!busy && snapshots) snapshots->erase(content_id);
     pthread_mutex_unlock(&mutex);
 }

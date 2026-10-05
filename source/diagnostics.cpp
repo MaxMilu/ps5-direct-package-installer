@@ -90,8 +90,16 @@ void diagnostic_log(const char* format, ...) {
         flock(lock, LOCK_UN); close(lock);
     }
     last_write_error.store(error);
-    if (error) std::fprintf(stderr, "[singleDPI] diagnostic_write_failed errno=%d\n", error);
-    std::fwrite(line, 1, size, stdout);
+    if (error) {
+        char warning[96];
+        const int length = std::snprintf(warning, sizeof(warning),
+            "[singleDPI] diagnostic_write_failed errno=%d\n", error);
+        if (length > 0) write_all(STDERR_FILENO, warning,
+            static_cast<std::size_t>(length) < sizeof(warning) ? static_cast<std::size_t>(length) : sizeof(warning) - 1);
+    }
+    // Payload loaders expose file descriptors; do not depend on libc's stdout
+    // data symbol or buffered FILE initialization for early diagnostics.
+    write_all(STDOUT_FILENO, line, size);
     errno = saved_errno;
 #endif
 }

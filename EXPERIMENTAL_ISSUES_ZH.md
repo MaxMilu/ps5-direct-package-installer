@@ -183,3 +183,76 @@ AppInst/kstuff 兼容代码。当前实验改动保持在测试分支，高固�
 这是启动定位改进，不是已确认的加载兼容修复，也未替换原生安装 API。
 若只有最小标记而无后续记录，可缩小到 main 内的早期启动；若标记和文件记录均不存在，
 仍需加载器输出、实际 ELF 哈希及相同路径的旧版对照，不能单凭无日志判定 loader 根因。
+
+## 2026-10-05：最新启动反馈与高版本适配复核
+
+用户最新回复：
+https://github.com/MaxMilu/ps5-direct-package-installer/issues/2#issuecomment-5982909324
+
+- 明确称停止 0.2.2 后，通过 Payload Manager 加载 0.2.3；没有进程、9090/12800
+  监听或 PS5 `/data/singleDPI/` 下的新日志。这比此前 HTTP URI 测试更直接地指向新版
+  主程序启动问题，但仍缺实际 ELF 哈希、loader 原始输出和最新构建身份。
+- 0.2.2 请求带 `install_backend=helper` 仍报原始安装错误。0.2.2 不处理这个字段，
+  因此这不是 Helper 安装失败的证据；目前没有执行到新版子 Helper 的证据。
+
+### PKG Manager 的参考范围
+
+重新核对本地源码（a35943f）、078cdab 的 Git 对象及 GitHub raw 源码：
+`src/install_process.c` 仍通过 `127.0.0.1:9021` 发送嵌入 Helper，并等待 loopback IPC。
+不要把网页展示中其他启动方式的描述当作该提交实际源码。
+
+Helper 链接 NetCtl、UserService、SystemService、AppInstUtil、Net；初始化 NetCtl、
+UserService、Net 后进入 AppInst 会话。singleDPI Helper 已链接这些库并执行这些初始化。
+两边次序仍有差异：singleDPI 先建立 IPC，再准备 AuthID 和初始化服务；PKG Manager
+先初始化网络/用户服务再连接 IPC。该差异发生于子 Helper，不能解释主程序无启动日志。
+
+PKG Manager issue #11 原始实机是 10.20，其他回复包含 9.60、10.01、11.00、11.60、
+12.40 等报告。成功构建解决的是首次成功后第二次失败；不能由此推出已验证当前用户
+13.60 上“主程序无法启动”或“首次安装失败”的情况。
+
+### kstuff-lite 的参考范围
+
+核对本地及远端 HEAD 48cd2c4：13.60 包含独立内核偏移和 ShellCore 补丁。
+`prosper0gdb/offsets/13_60.h` 定义 mprotect 修复位置；
+`ps5-kstuff/uelf/syscall_fixes.c` 的 trap 路径应用 mprotect/aslr 修复。
+85fb88a 增加应用 `/app0/eboot.bin` 的 wire 标记处理及 PS4 mini-app 分类检查补丁。
+这些属于 kstuff 提供的内核/ShellCore 执行环境，不是 AppInst Helper 的用户态启动流程，
+也不是根据当前反馈可直接移植到 singleDPI 的启动修复。
+
+`ps5-kstuff-ldr/src/main.c` 中放宽 dynlib/dlsym 范围的处理用于其自身载入 kstuff
+payload。没有证据证明 singleDPI 缺少同样内核写操作；更不能把它直接插入新版 main
+来解决可能发生于 main 之前的符号解析问题。
+
+上游参考：
+- https://github.com/itsPLK/ps5-pkg-manager/issues/11
+- https://github.com/itsPLK/ps5-pkg-manager/blob/078cdabf0650dd8ff69e5aab16cc39144a35cc17/src/install_process.c
+- https://github.com/EchoStretch/kstuff-lite/commit/85fb88a526e58e357d6f1e626ce05af4acdb8b5d
+
+### 后续定位优先级（推测，未确认根因）
+
+1. 核对实际测试 ELF 身份及 loader 输出；最新构建已具有最早的 entered-main 标记。
+2. 如果没有进入 main，优先隔离新增的全局 C++ 构造/析构注册、动态导入和 ELF 加载。
+   PKG Manager 的 C 实现可作为减少 main 前初始化的参考，不需要改其安装 API。
+3. 如果进入 main，结合最早文件日志定位通用 logger、权限检查和服务初始化。
+   新版未就绪会主动退出，但正常情况下退出前应留下日志，不能仅据无进程判定它触发。
+4. 主程序就绪后，才比较两边子 Helper 的加载、初始化次序和原生安装返回值。
+
+本次为代码与反馈复核，没有新增内核补丁或更改安装行为。
+
+## 2026-10-05：启动兼容对照构建
+
+为避免继续在没有实机证据时修改原生安装流程，本轮只隔离新版主程序新增的启动依赖：
+
+- 请求来源由全局 std::string 改为固定 IPv4 文本缓冲区。
+- Helper 状态表改为首次成功提交安装后、持有现有互斥锁时创建；保留原有 32 项容量、
+  查询与清理行为。状态表存活到进程退出，由系统回收，避免全局构造与退出析构注册。
+- 通用日志的 stdout/stderr 输出改为文件描述符 write，不依赖 FILE 数据符号。
+- 保留 entered-main 最早标记、原有安装 API、Helper 协议、9021 启动与日志轮转。
+
+现有主机回归测试已通过。下一步检查 SDK 构建的动态初始化表与导入符号，并分别提供
+普通版、日志版。对照目的：确认去除 main 前动态初始化后，13.60 是否可以启动。
+此构建尚无 13.60 实机结果，不宣称解决启动问题或 0x80B2116F。
+
+测试顺序：重启并加载相同 JB/kstuff 环境，通过原有 Payload Manager 加载本轮日志版，
+记录 ELF SHA-256、进程与 9090 ping、PS5 日志；主程序就绪后再强制 Helper 安装。
+若仍无法启动，提供 loader 原始输出；若日志版失败而普通版成功，优先隔离日志依赖。
